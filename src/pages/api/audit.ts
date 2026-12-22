@@ -75,6 +75,10 @@ async function fetchPageData(url: string): Promise<any> {
     
     const statusCode = response.status;
     
+    // Check if the response is actually HTML content (most common case)
+    const contentType = response.headers.get('content-type') || '';
+    const isHtml = contentType.includes('text/html') || contentType.includes('text/plain') || contentType.includes('application/xhtml+xml');
+    
     // Read response body (limit size to prevent abuse)
     const html = await response.text();
     const contentLength = html.length;
@@ -84,13 +88,16 @@ async function fetchPageData(url: string): Promise<any> {
       throw new Error('Response too large');
     }
     
+    // Handle redirects properly
+    const finalUrl = response.url || url;
+    
     // Parse title from HTML
     const titleMatch = html.match(/<title[^>]*>([^<]*)<\/title>/i);
     const title = titleMatch ? titleMatch[1].trim() : null;
     
     return {
       originalUrl: url,
-      finalUrl: response.url,
+      finalUrl: finalUrl,
       originalStatus: null,
       finalStatus: statusCode,
       redirects: 0,
@@ -101,7 +108,19 @@ async function fetchPageData(url: string): Promise<any> {
     };
   } catch (error: any) {
     clearTimeout(timeoutId);
-    throw new Error(`Failed to fetch ${url}: ${error.message}`);
+    // Return structured error info for debugging
+    return {
+      originalUrl: url,
+      finalUrl: url,
+      originalStatus: null,
+      finalStatus: null,
+      redirects: 0,
+      hops: [],
+      title: null,
+      description: null,
+      canonical: null,
+      error: `Failed to fetch ${url}: ${error.message}`
+    };
   }
 }
 
@@ -132,9 +151,10 @@ export default async function handler(
     // Fetch and parse page data
     const auditData = await fetchPageData(url);
     
-    // Return the audit result
+    // Return the audit result with proper JSON response
     return res.status(200).json(auditData);
   } catch (error: any) {
+    // Ensure we always return valid JSON
     return res.status(500).json({ 
       error: `Audit failed: ${error.message}` 
     });
