@@ -1,0 +1,13 @@
+body {
+  margin: 0;
+  font-family: Arial, Helvetica, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  background-color: #100f0f;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+button, input { font: inherit; }
