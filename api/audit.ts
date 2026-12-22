@@ -162,6 +162,13 @@ export function parseAuditHtml(url: string, finalUrl: string, originalStatus: nu
     .map((node) => attribute(node, 'content'))
     .find((content) => content !== undefined);
   const elements = nodesIn(document).filter(isElement);
+  const images = elements.filter((node) => node.tagName === 'img' && node.namespaceURI === 'http://www.w3.org/1999/xhtml');
+  const imageAlts = images.map((image) => attribute(image, 'alt'));
+  const imageCounts = {
+    total: images.length,
+    withoutAlt: imageAlts.filter((alt) => alt === undefined).length,
+    withEmptyAlt: imageAlts.filter((alt) => alt !== undefined && alt.trim() === '').length,
+  };
   const canonicalTags = headElements.filter((node) => node.tagName === 'link'
     && (attribute(node, 'rel') ?? '').toLowerCase().split(/\s+/).includes('canonical'));
   const canonicalHref = canonicalTags[0] ? attribute(canonicalTags[0], 'href')?.trim() : undefined;
@@ -200,7 +207,7 @@ export function parseAuditHtml(url: string, finalUrl: string, originalStatus: nu
     },
     robots: { noindex: noindexSources.length > 0, xRobotsTag: xRobotsTag ?? 'Not present', noindexSources },
     headings: { h1: h1Text.length, h2: h2Text.length, h3: h3Text.length, h1Text, h2Text, h3Text },
-    images: { total: NOT_CHECKED, withoutAlt: NOT_CHECKED, withEmptyAlt: NOT_CHECKED }, warnings, unavailable: ["Images"],
+    images: imageCounts, warnings, unavailable: [],
   };
 }
 

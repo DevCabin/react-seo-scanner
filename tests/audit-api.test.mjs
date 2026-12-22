@@ -76,7 +76,7 @@ test('live heading result counts parsed HTML, not examples inside scripts or tem
   assert.equal(mock, false);
   assert.deepEqual(audit.headings, { h1: 1, h2: 2, h3: 0, h1Text: ['First & main'], h2Text: ['One nested', 'Two'], h3Text: [] });
   assert.equal(audit.metadata.title, 'Not found');
-  assert.equal(audit.images.total, 'Not checked');
+  assert.equal(audit.images.total, 0);
 });
 
 test('a non-HTML response has no measured heading counts', async () => {
@@ -148,4 +148,24 @@ test('checks HTTP-only noindex on a non-HTML resource and keeps header lines sep
   assert.equal(audit.robots.noindex, true);
   assert.deepEqual(audit.robots.noindexSources, ['X-Robots-Tag']);
   assert.equal(audit.metadata.canonical, 'Not checked');
+});
+
+test('counts HTML images and separates missing alt from blank alt', () => {
+  const html = `<img src="missing.png" data-alt="not the alt attribute">
+    <IMG src="decorative.png" ALT="">
+    <img src="whitespace.png" alt="  ">
+    <picture><source srcset="mug.webp"><img src="mug.png" alt="Coffee mug"></picture>
+    <img src="lazy.png" loading="lazy" alt="Mug handle">
+    <svg><image href="vector.svg"></image></svg>
+    <template><img src="not-on-page.png"></template>
+    <!-- <img src="comment.png"> -->
+    <script>const example = '<img src="example.png">';</script>`;
+  const audit = parseAuditHtml('https://example.com/', 'https://example.com/', 200, 200, [], new Headers(), html);
+  assert.deepEqual(audit.images, { total: 5, withoutAlt: 1, withEmptyAlt: 2 });
+});
+
+test('returns measured zeros for HTML without images and skips non-HTML files', () => {
+  const audit = (html) => parseAuditHtml('https://example.com/', 'https://example.com/', 200, 200, [], new Headers(), html);
+  assert.deepEqual(audit('<p>No images</p>').images, { total: 0, withoutAlt: 0, withEmptyAlt: 0 });
+  assert.deepEqual(audit(null).images, { total: 'Not checked', withoutAlt: 'Not checked', withEmptyAlt: 'Not checked' });
 });

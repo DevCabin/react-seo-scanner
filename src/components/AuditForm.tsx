@@ -81,6 +81,9 @@ const AuditForm = ({ onAuditComplete }: AuditFormProps) => {
             <p><strong>Total:</strong> {display(lastResult.images.total)}</p>
             <p><strong>Missing alt:</strong> {display(lastResult.images.withoutAlt)}</p>
             <p><strong>Empty alt:</strong> {display(lastResult.images.withEmptyAlt)}</p>
+            {typeof lastResult.images.withEmptyAlt === 'number' && lastResult.images.withEmptyAlt > 0 && (
+              <p><small>Empty alt can be intentional for decorative images.</small></p>
+            )}
           </div>
           {lastResult.warnings.map((warning) => <p className="result-warning" key={warning}>{warning}</p>)}
           <p className="need-help">Need help fixing this? <a href="https://devcabin.com/contact" target="_blank" rel="noopener noreferrer">Talk to DevCabin</a></p>
