@@ -108,14 +108,44 @@ test('reads title and meta description from the same HTML as headings', () => {
     <meta name=description content="Duplicate">
     </head><body><svg><title>Icon label</title></svg><h1>Shop</h1></body></html>`;
   const audit = parseAuditHtml('https://example.com/', 'https://example.com/', 200, 200, [], new Headers(), html);
-  assert.deepEqual(audit.metadata, { title: 'Mugs & More', description: 'Coffee & tea', canonical: 'Not checked' });
+  assert.deepEqual(audit.metadata, { title: 'Mugs & More', description: 'Coffee & tea', canonical: 'Not found' });
   assert.equal(audit.headings.h1, 1);
 });
 
 test('distinguishes absent metadata from empty fields and unmeasured responses', () => {
   const audit = (html) => parseAuditHtml('https://example.com/', 'https://example.com/', 200, 200, [], new Headers(), html);
-  assert.deepEqual(audit('<h1>Shop</h1>').metadata, { title: 'Not found', description: 'Not found', canonical: 'Not checked' });
+  assert.deepEqual(audit('<h1>Shop</h1>').metadata, { title: 'Not found', description: 'Not found', canonical: 'Not found' });
   assert.deepEqual(audit('<title> </title><meta name="description" content="">').metadata,
-    { title: 'Empty', description: 'Empty', canonical: 'Not checked' });
+    { title: 'Empty', description: 'Empty', canonical: 'Not found' });
   assert.deepEqual(audit(null).metadata, { title: 'Not checked', description: 'Not checked', canonical: 'Not checked' });
+});
+
+test('reads the declared HTML canonical and resolves relative URLs without requesting them', () => {
+  const audit = parseAuditHtml('https://example.com/old', 'https://example.com/a/current', 301, 200, [], new Headers(),
+    '<head><base href="/catalog/"><link rel="alternate CANONICAL" href="mugs"></head>');
+  assert.equal(audit.metadata.canonical, 'https://example.com/catalog/mugs');
+});
+
+test('reports HTML and HTTP noindex sources while preserving the raw header', () => {
+  const audit = parseAuditHtml('https://example.com/', 'https://example.com/', 200, 200, [],
+    new Headers({ 'x-robots-tag': 'Googlebot: noindex, nofollow' }),
+    '<head><meta name="Robots" content="none"></head><body><meta name=googlebot content=NOINDEX></body>');
+  assert.deepEqual(audit.robots, { noindex: true, xRobotsTag: 'Googlebot: noindex, nofollow',
+    noindexSources: ['meta robots', 'meta googlebot', 'X-Robots-Tag'] });
+});
+
+test('does not treat other crawler rules or noimageindex as Google web noindex', () => {
+  const audit = parseAuditHtml('https://example.com/', 'https://example.com/', 200, 200, [],
+    new Headers({ 'x-robots-tag': 'otherbot: nofollow, noindex' }),
+    '<meta name=googlebot-news content=noindex><meta name=robots content=noimageindex>');
+  assert.equal(audit.robots.noindex, false);
+  assert.deepEqual(audit.robots.noindexSources, []);
+});
+
+test('checks HTTP-only noindex on a non-HTML resource and keeps header lines separate', () => {
+  const audit = parseAuditHtml('https://example.com/a.pdf', 'https://example.com/a.pdf', 200, 200, [],
+    new Headers({ 'x-robots-tag': 'otherbot: nofollow, noindex' }), null, ['otherbot: nofollow', 'noindex']);
+  assert.equal(audit.robots.noindex, true);
+  assert.deepEqual(audit.robots.noindexSources, ['X-Robots-Tag']);
+  assert.equal(audit.metadata.canonical, 'Not checked');
 });

@@ -66,8 +66,8 @@ const AuditForm = ({ onAuditComplete }: AuditFormProps) => {
           <div className="result-details">
             <h3>Metadata & robots</h3>
             <p><strong>Description:</strong> {display(lastResult.metadata.description)}</p>
-            <p><strong>Canonical:</strong> {display(lastResult.metadata.canonical)}</p>
-            <p><strong>Noindex:</strong> {display(lastResult.robots.noindex)}</p>
+            <p><strong>Canonical (HTML):</strong> {display(lastResult.metadata.canonical)}</p>
+            <p><strong>Noindex (Google web):</strong> {lastResult.robots.noindex === true ? 'Detected' : lastResult.robots.noindex === false ? 'Not detected' : NOT_CHECKED}{lastResult.robots.noindexSources?.length ? ' (' + lastResult.robots.noindexSources.join(', ') + ')' : ''}</p>
             <p><strong>X-Robots-Tag:</strong> {display(lastResult.robots.xRobotsTag)}</p>
           </div>
           <div className="result-headings">

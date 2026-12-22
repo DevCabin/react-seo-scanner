@@ -122,13 +122,30 @@ function nodesIn(root: HtmlNode): HtmlNode[] {
 }
 const visibleText = (node: HtmlNode) => nodesIn(node).flatMap((part) => 'value' in part ? [part.value] : []).join('').replace(/\s+/g, ' ').trim();
 
-export function parseAuditHtml(url: string, finalUrl: string, originalStatus: number, finalStatus: number, hops: AuditHop[], headers: Headers, html: string | null): AuditResult {
+// A header can apply to all crawlers or name one crawler before its rules.
+const headerRulesWithValues = new Set(['max-snippet', 'max-image-preview', 'max-video-preview', 'unavailable_after']);
+function headerHasWebNoindex(line: string): boolean {
+  let scope = '';
+  for (const chunk of line.toLowerCase().split(',')) {
+    let rule = chunk.trim();
+    const prefix = rule.match(/^([\w*-]+)\s*:\s*(.*)$/);
+    if (prefix && !headerRulesWithValues.has(prefix[1])) {
+      scope = prefix[1];
+      rule = prefix[2].trim();
+    }
+    if ((!scope || scope === '*' || scope === 'googlebot') && (rule === 'noindex' || rule === 'none')) return true;
+  }
+  return false;
+}
+
+export function parseAuditHtml(url: string, finalUrl: string, originalStatus: number, finalStatus: number, hops: AuditHop[], headers: Headers, html: string | null, robotsHeaders?: readonly string[]): AuditResult {
   const xRobotsTag = headers.get('x-robots-tag');
+  const headerNoindex = (robotsHeaders ?? (xRobotsTag === null ? [] : [xRobotsTag])).some(headerHasWebNoindex);
   const base = { url, mock: false, status: { originalUrl: url, finalUrl, originalStatus, finalStatus, redirects: hops.length, hops }, timestamp: new Date().toISOString() };
   if (html === null) return {
     ...base,
     metadata: { title: NOT_CHECKED, description: NOT_CHECKED, canonical: NOT_CHECKED },
-    robots: { noindex: NOT_CHECKED, xRobotsTag: xRobotsTag ?? NOT_CHECKED },
+    robots: { noindex: headerNoindex, xRobotsTag: xRobotsTag ?? 'Not present', noindexSources: headerNoindex ? ['X-Robots-Tag'] : [] },
     headings: { h1: NOT_CHECKED, h2: NOT_CHECKED, h3: NOT_CHECKED, h1Text: NOT_CHECKED, h2Text: NOT_CHECKED, h3Text: NOT_CHECKED },
     images: { total: NOT_CHECKED, withoutAlt: NOT_CHECKED, withEmptyAlt: NOT_CHECKED },
     warnings: ['The response was not HTML, so page-content checks were skipped.'], unavailable: ['HTML checks'],
@@ -145,6 +162,33 @@ export function parseAuditHtml(url: string, finalUrl: string, originalStatus: nu
     .map((node) => attribute(node, 'content'))
     .find((content) => content !== undefined);
   const elements = nodesIn(document).filter(isElement);
+  const canonicalTags = headElements.filter((node) => node.tagName === 'link'
+    && (attribute(node, 'rel') ?? '').toLowerCase().split(/\s+/).includes('canonical'));
+  const canonicalHref = canonicalTags[0] ? attribute(canonicalTags[0], 'href')?.trim() : undefined;
+  const baseHref = headElements.find((node) => node.tagName === 'base' && attribute(node, 'href') !== undefined);
+  let canonical = 'Not found';
+  const warnings = ['Results use the server’s HTML response, not JavaScript-rendered content.'];
+  if (canonicalTags.length > 1) warnings.push('Multiple HTML canonical tags found; showing the first.');
+  if (canonicalTags.length > 0) {
+    canonical = 'Empty';
+    if (canonicalHref) {
+      try {
+        const assetBase = baseHref ? new URL(attribute(baseHref, 'href')!, finalUrl) : finalUrl;
+        const candidate = new URL(canonicalHref, assetBase);
+        canonical = ['http:', 'https:'].includes(candidate.protocol) ? candidate.href : 'Invalid URL';
+      } catch { canonical = 'Invalid URL'; }
+    }
+  }
+
+  const noindexSources: string[] = [];
+  for (const node of elements) {
+    if (node.tagName !== 'meta') continue;
+    const name = attribute(node, 'name')?.trim().toLowerCase();
+    if (name !== 'robots' && name !== 'googlebot') continue;
+    const rules = (attribute(node, 'content') ?? '').toLowerCase().split(/[\s,]+/);
+    if ((rules.includes('noindex') || rules.includes('none')) && !noindexSources.includes('meta ' + name)) noindexSources.push('meta ' + name);
+  }
+  if (headerNoindex) noindexSources.push('X-Robots-Tag');
   const headings = (level: string) => elements.filter((node) => node.tagName === level).map(visibleText);
   const [h1Text, h2Text, h3Text] = ['h1','h2','h3'].map(headings);
   return {
@@ -152,11 +196,11 @@ export function parseAuditHtml(url: string, finalUrl: string, originalStatus: nu
     metadata: {
       title: title ? visibleText(title) || 'Empty' : 'Not found',
       description: description === undefined ? 'Not found' : description.trim() || 'Empty',
-      canonical: NOT_CHECKED,
+      canonical,
     },
-    robots: { noindex: NOT_CHECKED, xRobotsTag: NOT_CHECKED },
+    robots: { noindex: noindexSources.length > 0, xRobotsTag: xRobotsTag ?? 'Not present', noindexSources },
     headings: { h1: h1Text.length, h2: h2Text.length, h3: h3Text.length, h1Text, h2Text, h3Text },
-    images: { total: NOT_CHECKED, withoutAlt: NOT_CHECKED, withEmptyAlt: NOT_CHECKED }, warnings: ["Heading counts and metadata use the server’s HTML response, not JavaScript-rendered content."], unavailable: ["Canonical URL", "Robots directives", "Images"],
+    images: { total: NOT_CHECKED, withoutAlt: NOT_CHECKED, withEmptyAlt: NOT_CHECKED }, warnings, unavailable: ["Images"],
   };
 }
 
@@ -185,7 +229,7 @@ async function getPage(url: URL, signal: AbortSignal) {
   const address = addresses[0];
   const family = ipaddr.parse(address).kind() === 'ipv6' ? 6 : 4;
   const request = url.protocol === 'https:' ? httpsRequest : httpRequest;
-  return new Promise<{ status: number; headers: Headers; html: string | null }>((resolve, reject) => {
+  return new Promise<{ status: number; headers: Headers; html: string | null; robotsHeaders?: string[] }>((resolve, reject) => {
     const outbound = request(url, {
       signal, agent: false, family,
       lookup: (_hostname, _options, callback) => callback(null, address, family),
@@ -199,11 +243,12 @@ async function getPage(url: URL, signal: AbortSignal) {
           if (Array.isArray(value)) value.forEach((part) => headers.append(name, part));
           else if (typeof value === 'string') headers.set(name, value);
         }
+        const robotsHeaders = response.headersDistinct['x-robots-tag'] ?? [];
         const mime = headers.get('content-type')?.split(';')[0].trim().toLowerCase();
         const isHtml = (mime === 'text/html' || mime === 'application/xhtml+xml') && ![301,302,303,307,308].includes(status);
         if (!isHtml) {
           response.destroy();
-          resolve({ status, headers, html: null });
+          resolve({ status, headers, html: null, robotsHeaders });
           return;
         }
         const encoding = headers.get('content-encoding')?.toLowerCase();
@@ -216,7 +261,7 @@ async function getPage(url: URL, signal: AbortSignal) {
           if (size > MAX_RESPONSE_BYTES) { response.destroy(); throw new Error('Target response exceeded the size limit.'); }
           chunks.push(chunk);
         }
-        resolve({ status, headers, html: Buffer.concat(chunks).toString('utf8') });
+        resolve({ status, headers, html: Buffer.concat(chunks).toString('utf8'), robotsHeaders });
       })().catch(reject);
     });
     outbound.once('error', reject);
@@ -240,7 +285,7 @@ export async function fetchLiveAudit(input: URL, loadPage: typeof getPage = getP
       current = new URL(location, current);
       continue;
     }
-    return { mock: false, audit: parseAuditHtml(input.href, current.href, originalStatus, page.status, hops, page.headers, page.html) };
+    return { mock: false, audit: parseAuditHtml(input.href, current.href, originalStatus, page.status, hops, page.headers, page.html, page.robotsHeaders) };
   }
 }
 

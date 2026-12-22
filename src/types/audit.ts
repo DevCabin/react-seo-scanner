@@ -24,6 +24,7 @@ export interface AuditResult {
   };
   robots: {
     noindex: Measured<boolean>;
+    noindexSources?: string[];
     xRobotsTag: Measured<string>;
   };
   headings: {
