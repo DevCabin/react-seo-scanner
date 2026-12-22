@@ -35,7 +35,7 @@ tests/audit-api.test.mjs     Handler and response regression tests
 
 ## Live fetching safety
 
-The first live feature counts H1, H2 and H3 elements in the HTML returned by a public HTTP(S) page. It also shows heading text and basic response status and redirects. Metadata, indexing, images, and whole-site checks are not part of this step. Counts of zero were measured; “Not checked” means no HTML could be evaluated or the feature was not run. The parser does not execute JavaScript.
+The first live feature counts H1, H2 and H3 elements in the HTML returned by a public HTTP(S) page. It also shows heading text and basic response status and redirects. The same parsed HTML supplies the title and meta description from the document head. Missing tags are shown as “Not found”; present but blank values are shown as “Empty.” Canonical, indexing, images, and whole-site checks are not part of this step. Counts of zero were measured; “Not checked” means no HTML could be evaluated or the feature was not run. The parser does not execute JavaScript.
 
 To test the API locally with your own public site, use `LIVE_AUDITS_ENABLED=true vercel dev`. Leave the flag off in production until the deployment has been tested and a deployment-level rate limit is in place. The in-memory limit is per instance. No domain allowlist is required: every request and redirect must use a public address and a standard HTTP(S) port; each connection uses a checked DNS answer rather than resolving again. Requests share a ten-second deadline and HTML is capped at 500 KB. The fixture tests do not contact any website.
 

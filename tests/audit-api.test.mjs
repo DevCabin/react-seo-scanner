@@ -75,7 +75,7 @@ test('live heading result counts parsed HTML, not examples inside scripts or tem
   }));
   assert.equal(mock, false);
   assert.deepEqual(audit.headings, { h1: 1, h2: 2, h3: 0, h1Text: ['First & main'], h2Text: ['One nested', 'Two'], h3Text: [] });
-  assert.equal(audit.metadata.title, 'Not checked');
+  assert.equal(audit.metadata.title, 'Not found');
   assert.equal(audit.images.total, 'Not checked');
 });
 
@@ -98,4 +98,24 @@ test('cross-host public redirect is counted before parsing the final page', asyn
   assert.equal(audit.status.redirects, 1);
   assert.equal(audit.status.originalStatus, 301);
   assert.equal(audit.headings.h3, 1);
+});
+
+test('reads title and meta description from the same HTML as headings', () => {
+  const html = `<html><head>
+    <TITLE>  Mugs &amp; More </TITLE>
+    <meta property="og:description" content="Social preview">
+    <meta content=" Coffee &amp; tea " NAME="DESCRIPTION">
+    <meta name=description content="Duplicate">
+    </head><body><svg><title>Icon label</title></svg><h1>Shop</h1></body></html>`;
+  const audit = parseAuditHtml('https://example.com/', 'https://example.com/', 200, 200, [], new Headers(), html);
+  assert.deepEqual(audit.metadata, { title: 'Mugs & More', description: 'Coffee & tea', canonical: 'Not checked' });
+  assert.equal(audit.headings.h1, 1);
+});
+
+test('distinguishes absent metadata from empty fields and unmeasured responses', () => {
+  const audit = (html) => parseAuditHtml('https://example.com/', 'https://example.com/', 200, 200, [], new Headers(), html);
+  assert.deepEqual(audit('<h1>Shop</h1>').metadata, { title: 'Not found', description: 'Not found', canonical: 'Not checked' });
+  assert.deepEqual(audit('<title> </title><meta name="description" content="">').metadata,
+    { title: 'Empty', description: 'Empty', canonical: 'Not checked' });
+  assert.deepEqual(audit(null).metadata, { title: 'Not checked', description: 'Not checked', canonical: 'Not checked' });
 });

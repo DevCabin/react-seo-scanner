@@ -134,15 +134,29 @@ export function parseAuditHtml(url: string, finalUrl: string, originalStatus: nu
     warnings: ['The response was not HTML, so page-content checks were skipped.'], unavailable: ['HTML checks'],
   };
 
-  const elements = nodesIn(parse(html)).filter(isElement);
+  const document = parse(html);
+  const root = document.childNodes.filter(isElement).find((node) => node.tagName === 'html');
+  const head = root?.childNodes.filter(isElement).find((node) => node.tagName === 'head');
+  const headElements = head?.childNodes.filter(isElement) ?? [];
+  const attribute = (node: Element, name: string) => node.attrs.find((attr) => attr.name === name)?.value;
+  const title = headElements.find((node) => node.tagName === 'title');
+  const description = headElements
+    .filter((node) => node.tagName === 'meta' && attribute(node, 'name')?.trim().toLowerCase() === 'description')
+    .map((node) => attribute(node, 'content'))
+    .find((content) => content !== undefined);
+  const elements = nodesIn(document).filter(isElement);
   const headings = (level: string) => elements.filter((node) => node.tagName === level).map(visibleText);
   const [h1Text, h2Text, h3Text] = ['h1','h2','h3'].map(headings);
   return {
     ...base,
-    metadata: { title: NOT_CHECKED, description: NOT_CHECKED, canonical: NOT_CHECKED },
+    metadata: {
+      title: title ? visibleText(title) || 'Empty' : 'Not found',
+      description: description === undefined ? 'Not found' : description.trim() || 'Empty',
+      canonical: NOT_CHECKED,
+    },
     robots: { noindex: NOT_CHECKED, xRobotsTag: NOT_CHECKED },
     headings: { h1: h1Text.length, h2: h2Text.length, h3: h3Text.length, h1Text, h2Text, h3Text },
-    images: { total: NOT_CHECKED, withoutAlt: NOT_CHECKED, withEmptyAlt: NOT_CHECKED }, warnings: ["Heading counts use the server’s HTML response, not JavaScript-rendered content."], unavailable: ["Metadata", "Robots directives", "Images"],
+    images: { total: NOT_CHECKED, withoutAlt: NOT_CHECKED, withEmptyAlt: NOT_CHECKED }, warnings: ["Heading counts and metadata use the server’s HTML response, not JavaScript-rendered content."], unavailable: ["Canonical URL", "Robots directives", "Images"],
   };
 }
 
