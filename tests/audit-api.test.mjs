@@ -1,0 +1,69 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import handlerModule from '../.test-dist/api/audit.js';
+import { decodeAuditResponse } from '../.test-dist/src/lib/auditApi.js';
+import { parseAuditHtml } from '../.test-dist/api/audit.js';
+
+const handler = handlerModule.default ?? handlerModule;
+
+function invoke(method, body) {
+  let statusCode;
+  let responseBody;
+  return handler(
+    { method, body, headers: { 'x-forwarded-for': `test-${Math.random()}` } },
+    { status(code) { statusCode = code; return this; }, json(bodyValue) { responseBody = bodyValue; }, setHeader() {} },
+  ).then(() => ({ statusCode, body: responseBody }));
+}
+
+test('GET is rejected with JSON 405', async () => {
+  const result = await invoke('GET');
+  assert.equal(result.statusCode, 405);
+  assert.equal(result.body.error, 'Method not allowed');
+});
+
+test('malformed JSON is rejected with JSON 400', async () => {
+  const result = await invoke('POST', '{not json');
+  assert.equal(result.statusCode, 400);
+  assert.match(result.body.error, /valid HTTP\(S\) url/);
+});
+
+test('valid POST returns clearly labelled mock data without fetching', async () => {
+  const result = await invoke('POST', JSON.stringify({ url: 'https://example.com/page' }));
+  assert.equal(result.statusCode, 200);
+  assert.equal(result.body.mock, true);
+  assert.equal(result.body.audit.mock, true);
+  assert.equal(result.body.audit.status.finalStatus, 'Not checked');
+});
+
+test('text 404 responses are distinct from API errors', async () => {
+  await assert.rejects(
+    decodeAuditResponse(new Response('not found', { status: 404, headers: { 'content-type': 'text/plain' } })),
+    /HTTP 404 with a non-JSON response/,
+  );
+});
+
+test('malformed JSON responses include the HTTP status', async () => {
+  await assert.rejects(
+    decodeAuditResponse(new Response('{bad', { status: 502, headers: { 'content-type': 'application/json' } })),
+    /HTTP 502 with malformed JSON/,
+  );
+});
+
+test('JSON API errors include the HTTP status and server message', async () => {
+  await assert.rejects(
+    decodeAuditResponse(new Response(JSON.stringify({ error: 'upstream failed' }), { status: 500, headers: { 'content-type': 'application/json' } })),
+    /HTTP 500: upstream failed/,
+  );
+});
+
+test('successful JSON audits decode as one typed response', async () => {
+  const response = await decodeAuditResponse(new Response(JSON.stringify({ mock: true, audit: { mock: true } }), { headers: { 'content-type': 'application/json' } }));
+  assert.equal(response.mock, true);
+  assert.equal(response.audit.mock, true);
+});
+
+test('a target HTTP 404 remains a valid measured finding', () => {
+  const audit = parseAuditHtml('https://devcabin.com/missing', 'https://devcabin.com/missing', 404, 404, [], new Headers({ 'content-type': 'text/html' }), '<title>Not Found</title><h1>Missing</h1>');
+  assert.equal(audit.status.finalStatus, 404);
+  assert.equal(audit.metadata.title, 'Not Found');
+});
