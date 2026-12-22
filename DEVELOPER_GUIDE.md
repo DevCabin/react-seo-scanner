@@ -35,11 +35,9 @@ tests/audit-api.test.mjs     Handler and response regression tests
 
 ## Live fetching safety
 
-Live mode is deliberately off by default. When enabled, it currently allows only the exact hostname `devcabin.com`; suffixes and subdomains are not accepted. Each initial URL and redirect destination is revalidated, DNS results are checked for private/link-local/loopback addresses, redirects are manual and capped at five, requests have a ten-second timeout, response bodies are streamed with a 500 KB cap, and requests are rate-limited in memory.
+The first live feature counts H1, H2 and H3 elements in the HTML returned by a public HTTP(S) page. It also shows heading text and basic response status and redirects. Metadata, indexing, images, and whole-site checks are not part of this step. Counts of zero were measured; “Not checked” means no HTML could be evaluated or the feature was not run. The parser does not execute JavaScript.
 
-The live parser reads returned HTML as text and never executes page scripts. It measures HTTP status, title, final URL, redirect chain, description, canonical, HTML/header noindex, H1–H3 counts/text, and missing versus empty image alt attributes. Whole-site crawling, robots.txt, sitemap, and link sampling are intentionally not part of this pass.
-
-The safeguards are covered by code paths and mockable pure parsing tests. External DNS, redirect, timeout, and streamed-size behavior are not exercised against the network in the local suite, so live mode remains off unless those checks are explicitly reviewed and verified in a controlled environment.
+To test the API locally with your own public site, use `LIVE_AUDITS_ENABLED=true vercel dev`. Leave the flag off in production until the deployment has been tested and a deployment-level rate limit is in place. The in-memory limit is per instance. No domain allowlist is required: every request and redirect must use a public address and a standard HTTP(S) port; each connection uses a checked DNS answer rather than resolving again. Requests share a ten-second deadline and HTML is capped at 500 KB. The fixture tests do not contact any website.
 
 ## Troubleshooting for a junior developer
 

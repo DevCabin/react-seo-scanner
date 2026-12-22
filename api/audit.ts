@@ -1,14 +1,16 @@
 import type { AuditApiResponse, AuditHop, AuditResult } from '../src/types/audit';
 
-declare const process: { env: Record<string, string | undefined> };
-declare const require: (moduleName: string) => { promises: { lookup: (hostname: string, options: { all: boolean }) => Promise<Array<{ address: string }>> } };
+import { Resolver } from 'node:dns/promises';
+import { request as httpRequest } from 'node:http';
+import { request as httpsRequest } from 'node:https';
+import { parse, type DefaultTreeAdapterMap } from 'parse5';
+import ipaddr from 'ipaddr.js';
 
 type RequestLike = { method?: string; body?: unknown; headers?: Record<string, string | string[] | undefined> };
 type ResponseLike = { status: (code: number) => ResponseLike; json: (body: unknown) => void; setHeader?: (name: string, value: string) => void };
 
 const NOT_CHECKED = 'Not checked' as const;
 const LIVE_AUDITS_ENABLED = process.env.LIVE_AUDITS_ENABLED === 'true';
-const ALLOWED_HOSTNAMES = new Set(['devcabin.com']);
 const MAX_REDIRECTS = 5;
 const MAX_RESPONSE_BYTES = 500_000;
 const REQUEST_TIMEOUT_MS = 10_000;
@@ -28,8 +30,8 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function parseBody(body: unknown): Record<string, unknown> | null {
-  if (isRecord(body)) return body;
   if (body instanceof Uint8Array) body = new TextDecoder().decode(body);
+  if (isRecord(body)) return body;
   if (typeof body !== 'string') return null;
   try {
     const parsed: unknown = JSON.parse(body);
@@ -49,13 +51,15 @@ async function readRequestBody(req: RequestLike): Promise<unknown> {
   }
   const stream = req as RequestLike & AsyncIterable<Uint8Array>;
   if (typeof stream[Symbol.asyncIterator] !== 'function') return undefined;
-  const chunks: Uint8Array[] = [];
-  for await (const chunk of stream) chunks.push(chunk);
-  const total = chunks.reduce((size, chunk) => size + chunk.byteLength, 0);
-  const bytes = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
-  return new TextDecoder().decode(bytes);
+  const chunks: Buffer[] = [];
+  let total = 0;
+  for await (const chunk of stream) {
+    const bytes = Buffer.from(chunk);
+    total += bytes.length;
+    if (total > 8192) throw new Error('Request body is too large.');
+    chunks.push(bytes);
+  }
+  return Buffer.concat(chunks).toString('utf8');
 }
 
 function parseHttpUrl(value: unknown): URL | null {
@@ -81,98 +85,149 @@ function mockAudit(url: string): AuditApiResponse {
   return { mock: true, audit };
 }
 
-function isPrivateAddress(address: string): boolean {
-  const value = address.toLowerCase().replace(/^::ffff:/, '');
-  return value === '::1' || value === 'localhost' || value === '0.0.0.0'
-    || /^10\.|^127\.|^169\.254\.|^192\.168\.|^172\.(1[6-9]|2\d|3[01])\./.test(value)
-    || /^(fc|fd|fe8|fe9|fea|feb)/.test(value);
-}
-
-async function assertPublicDestination(url: URL): Promise<void> {
-  if (!ALLOWED_HOSTNAMES.has(url.hostname.toLowerCase())) throw new Error('Live audits are limited to exact controlled hostnames.');
-  const dns = require('dns').promises;
-  const addresses = await dns.lookup(url.hostname, { all: true });
-  if (!addresses.length || addresses.some(({ address }) => isPrivateAddress(address))) throw new Error('The destination does not resolve to a public address.');
-}
-
-async function readLimitedBody(response: Response): Promise<string> {
-  if (!response.body) return '';
-  const reader = response.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
+function isPublicAddress(address: string): boolean {
   try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      total += value.byteLength;
-      if (total > MAX_RESPONSE_BYTES) throw new Error('Target response exceeded the size limit.');
-      chunks.push(value);
-    }
-  } finally { reader.releaseLock(); }
-  const bytes = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
-  return new TextDecoder().decode(bytes);
+    const ip = ipaddr.parse(address);
+    if (ip.range() !== 'unicast') return false;
+    if (ip instanceof ipaddr.IPv6) return ip.match(ipaddr.IPv6.parse('2000::'), 3);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
-function textContent(value: string): string { return value.replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim(); }
-function allMatches(html: string, expression: RegExp): string[] { return [...html.matchAll(expression)].map((match) => textContent(match[1] ?? '')); }
+export function isAllowedAuditUrl(url: URL): boolean {
+  if (!['https:', 'http:'].includes(url.protocol) || url.port || url.username || url.password) return false;
+  const host = url.hostname.replace(/^\[|\]$/g, '');
+  if (ipaddr.isValid(host)) return isPublicAddress(host);
+  const domain = host.replace(/\.$/, '');
+  return domain.includes('.') && !/\.(?:localhost|local|internal|test|invalid|example|home\.arpa)$/i.test(domain)
+    && domain.split('.').every((label) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(label));
+}
 
-export function parseAuditHtml(url: string, finalUrl: string, originalStatus: number, finalStatus: number, hops: AuditHop[], headers: Headers, html: string): AuditResult {
-  const title = html.match(/<title\b[^>]*>([\s\S]*?)<\/title>/i)?.[1];
-  const description = html.match(/<meta\b[^>]*name=["']description["'][^>]*content=["']([^"']*)["'][^>]*>/i)?.[1]
-    ?? html.match(/<meta\b[^>]*content=["']([^"']*)["'][^>]*name=["']description["'][^>]*>/i)?.[1];
-  const canonical = html.match(/<link\b[^>]*rel=["']canonical["'][^>]*href=["']([^"']*)["'][^>]*>/i)?.[1]
-    ?? html.match(/<link\b[^>]*href=["']([^"']*)["'][^>]*rel=["']canonical["'][^>]*>/i)?.[1];
+type HtmlNode = DefaultTreeAdapterMap['node'];
+type Element = DefaultTreeAdapterMap['element'];
+const isElement = (node: HtmlNode): node is Element => 'tagName' in node;
+
+function nodesIn(root: HtmlNode): HtmlNode[] {
+  const result: HtmlNode[] = [];
+  const pending = [root];
+  while (pending.length) {
+    const node = pending.pop()!;
+    if (isElement(node) && ['script', 'style', 'template'].includes(node.tagName)) continue;
+    result.push(node);
+    if ('childNodes' in node) for (let i = node.childNodes.length - 1; i >= 0; i--) pending.push(node.childNodes[i]);
+  }
+  return result;
+}
+const visibleText = (node: HtmlNode) => nodesIn(node).flatMap((part) => 'value' in part ? [part.value] : []).join('').replace(/\s+/g, ' ').trim();
+
+export function parseAuditHtml(url: string, finalUrl: string, originalStatus: number, finalStatus: number, hops: AuditHop[], headers: Headers, html: string | null): AuditResult {
   const xRobotsTag = headers.get('x-robots-tag');
-  const htmlNoindex = /<meta\b[^>]*name=["']robots["'][^>]*content=["'][^"']*noindex[^"']*["'][^>]*>/i.test(html)
-    || /<meta\b[^>]*content=["'][^"']*noindex[^"']*["'][^>]*name=["']robots["'][^>]*>/i.test(html);
-  const h1Text = allMatches(html, /<h1\b[^>]*>([\s\S]*?)<\/h1>/gi);
-  const h2Text = allMatches(html, /<h2\b[^>]*>([\s\S]*?)<\/h2>/gi);
-  const h3Text = allMatches(html, /<h3\b[^>]*>([\s\S]*?)<\/h3>/gi);
-  const images = [...html.matchAll(/<img\b([^>]*)>/gi)].map((match) => match[1] ?? '');
-  const withoutAlt = images.filter((attributes) => !/\balt\s*=/.test(attributes)).length;
-  const withEmptyAlt = images.filter((attributes) => /\balt\s*=\s*["']\s*["']/.test(attributes)).length;
+  const base = { url, mock: false, status: { originalUrl: url, finalUrl, originalStatus, finalStatus, redirects: hops.length, hops }, timestamp: new Date().toISOString() };
+  if (html === null) return {
+    ...base,
+    metadata: { title: NOT_CHECKED, description: NOT_CHECKED, canonical: NOT_CHECKED },
+    robots: { noindex: NOT_CHECKED, xRobotsTag: xRobotsTag ?? NOT_CHECKED },
+    headings: { h1: NOT_CHECKED, h2: NOT_CHECKED, h3: NOT_CHECKED, h1Text: NOT_CHECKED, h2Text: NOT_CHECKED, h3Text: NOT_CHECKED },
+    images: { total: NOT_CHECKED, withoutAlt: NOT_CHECKED, withEmptyAlt: NOT_CHECKED },
+    warnings: ['The response was not HTML, so page-content checks were skipped.'], unavailable: ['HTML checks'],
+  };
+
+  const elements = nodesIn(parse(html)).filter(isElement);
+  const headings = (level: string) => elements.filter((node) => node.tagName === level).map(visibleText);
+  const [h1Text, h2Text, h3Text] = ['h1','h2','h3'].map(headings);
   return {
-    url, mock: false,
-    status: { originalUrl: url, finalUrl, originalStatus, finalStatus, redirects: hops.length, hops },
-    metadata: { title: title === undefined ? NOT_CHECKED : textContent(title), description: description === undefined ? NOT_CHECKED : description.trim(), canonical: canonical === undefined ? NOT_CHECKED : canonical.trim() },
-    robots: { noindex: htmlNoindex || (xRobotsTag?.toLowerCase().includes('noindex') ?? false), xRobotsTag: xRobotsTag ?? NOT_CHECKED },
+    ...base,
+    metadata: { title: NOT_CHECKED, description: NOT_CHECKED, canonical: NOT_CHECKED },
+    robots: { noindex: NOT_CHECKED, xRobotsTag: NOT_CHECKED },
     headings: { h1: h1Text.length, h2: h2Text.length, h3: h3Text.length, h1Text, h2Text, h3Text },
-    images: { total: images.length, withoutAlt, withEmptyAlt }, warnings: [], unavailable: [], timestamp: new Date().toISOString(),
+    images: { total: NOT_CHECKED, withoutAlt: NOT_CHECKED, withEmptyAlt: NOT_CHECKED }, warnings: ["Heading counts use the server’s HTML response, not JavaScript-rendered content."], unavailable: ["Metadata", "Robots directives", "Images"],
   };
 }
 
-async function fetchLiveAudit(input: URL): Promise<AuditApiResponse> {
+async function getPage(url: URL, signal: AbortSignal) {
+  if (!isAllowedAuditUrl(url)) throw new Error('Only public HTTP(S) destinations on standard ports can be audited.');
+  signal.throwIfAborted();
+  const host = url.hostname.replace(/^\[|\]$/g, '');
+  let addresses: string[];
+  if (ipaddr.isValid(host)) {
+    addresses = [host];
+  } else {
+    const resolver = new Resolver({ timeout: 2000, tries: 1 });
+    const cancel = () => resolver.cancel();
+    signal.addEventListener('abort', cancel, { once: true });
+    try {
+      const records = await Promise.allSettled([resolver.resolve4(host), resolver.resolve6(host)]);
+      addresses = records.flatMap((record) => record.status === 'fulfilled' ? record.value : []);
+    } finally {
+      signal.removeEventListener('abort', cancel);
+    }
+  }
+  if (!addresses.length || addresses.some((address) => !isPublicAddress(address))) {
+    throw new Error('The target did not resolve exclusively to public addresses.');
+  }
+  signal.throwIfAborted();
+  const address = addresses[0];
+  const family = ipaddr.parse(address).kind() === 'ipv6' ? 6 : 4;
+  const request = url.protocol === 'https:' ? httpsRequest : httpRequest;
+  return new Promise<{ status: number; headers: Headers; html: string | null }>((resolve, reject) => {
+    const outbound = request(url, {
+      signal, agent: false, family,
+      lookup: (_hostname, _options, callback) => callback(null, address, family),
+      headers: { 'User-Agent': 'DevCabin SEO Auditor', Accept: 'text/html, application/xhtml+xml', 'Accept-Encoding': 'identity' },
+    }, (response) => {
+      void (async () => {
+        const status = response.statusCode;
+        if (status === undefined) throw new Error('The target returned no HTTP status.');
+        const headers = new Headers();
+        for (const [name, value] of Object.entries(response.headers)) {
+          if (Array.isArray(value)) value.forEach((part) => headers.append(name, part));
+          else if (typeof value === 'string') headers.set(name, value);
+        }
+        const mime = headers.get('content-type')?.split(';')[0].trim().toLowerCase();
+        const isHtml = (mime === 'text/html' || mime === 'application/xhtml+xml') && ![301,302,303,307,308].includes(status);
+        if (!isHtml) {
+          response.destroy();
+          resolve({ status, headers, html: null });
+          return;
+        }
+        const encoding = headers.get('content-encoding')?.toLowerCase();
+        if (encoding && encoding !== 'identity') { response.destroy(); throw new Error('The target returned unsupported content encoding.'); }
+        const chunks: Buffer[] = [];
+        let size = 0;
+        for await (const value of response) {
+          const chunk = Buffer.isBuffer(value) ? value : Buffer.from(value);
+          size += chunk.length;
+          if (size > MAX_RESPONSE_BYTES) { response.destroy(); throw new Error('Target response exceeded the size limit.'); }
+          chunks.push(chunk);
+        }
+        resolve({ status, headers, html: Buffer.concat(chunks).toString('utf8') });
+      })().catch(reject);
+    });
+    outbound.once('error', reject);
+    outbound.end();
+  });
+}
+
+export async function fetchLiveAudit(input: URL, loadPage: typeof getPage = getPage): Promise<AuditApiResponse> {
+  const signal = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
   let current = input;
   const hops: AuditHop[] = [];
-  let originalStatus = 0;
-  let response: Response | null = null;
-  let html = '';
-  for (let attempt = 0; attempt <= MAX_REDIRECTS; attempt += 1) {
-    await assertPublicDestination(current);
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
-    try {
-      response = await fetch(current, { redirect: 'manual', signal: controller.signal });
-      if (attempt === 0) originalStatus = response.status;
-      if (response.status >= 300 && response.status < 400) {
-        const location = response.headers.get('location');
-        if (!location) break;
-        if (attempt === MAX_REDIRECTS) throw new Error('The target exceeded the redirect limit.');
-        hops.push({ url: current.toString(), status: response.status });
-        current = new URL(location, current);
-        continue;
-      }
-      const contentType = response.headers.get('content-type')?.toLowerCase() ?? '';
-      if (contentType.includes('text/html') || contentType.includes('application/xhtml+xml')) {
-        html = await readLimitedBody(response);
-      }
-      break;
-    } finally { clearTimeout(timeout); }
+  let originalStatus: number | undefined;
+  for (;;) {
+    if (!isAllowedAuditUrl(current)) throw new Error('Only public HTTP(S) destinations on standard ports can be audited.');
+    const page = await loadPage(current, signal);
+    originalStatus ??= page.status;
+    const location = page.headers.get('location');
+    if (location && [301,302,303,307,308].includes(page.status)) {
+      if (hops.length >= MAX_REDIRECTS) throw new Error('The target exceeded the redirect limit.');
+      hops.push({ url: current.href, status: page.status });
+      current = new URL(location, current);
+      continue;
+    }
+    return { mock: false, audit: parseAuditHtml(input.href, current.href, originalStatus, page.status, hops, page.headers, page.html) };
   }
-  if (!response) throw new Error('No response received.');
-  return { mock: false, audit: parseAuditHtml(input.toString(), current.toString(), originalStatus, response.status, hops, response.headers, html) };
 }
 
 function clientKey(req: RequestLike): string {
@@ -181,6 +236,8 @@ function clientKey(req: RequestLike): string {
 }
 function allowRequest(key: string): boolean {
   const now = Date.now();
+  for (const [id, times] of requestLog) if (now - times[times.length - 1] >= RATE_WINDOW_MS) requestLog.delete(id);
+  if (!requestLog.has(key) && requestLog.size >= 1000) return false;
   const recent = (requestLog.get(key) ?? []).filter((time) => now - time < RATE_WINDOW_MS);
   if (recent.length >= RATE_LIMIT) return false;
   recent.push(now); requestLog.set(key, recent); return true;
@@ -189,12 +246,14 @@ function allowRequest(key: string): boolean {
 export default async function handler(req: RequestLike, res: ResponseLike) {
   if (req.method !== 'POST') return json(res, 405, { error: 'Method not allowed' });
   if (!allowRequest(clientKey(req))) return json(res, 429, { error: 'Rate limit exceeded. Try again later.' });
-  const body = parseBody(await readRequestBody(req));
+  let body: ReturnType<typeof parseBody>;
+  try { body = parseBody(await readRequestBody(req)); }
+  catch { return json(res, 400, { error: 'Request body could not be read.' }); }
   const target = parseHttpUrl(body?.url);
   if (!body || !target) return json(res, 400, { error: 'Request body must contain a valid HTTP(S) url.' });
   try {
     if (!LIVE_AUDITS_ENABLED) return json(res, 200, mockAudit(target.toString()));
-    if (!ALLOWED_HOSTNAMES.has(target.hostname.toLowerCase())) return json(res, 400, { error: 'This hostname is not enabled for live audits.' });
+    if (!isAllowedAuditUrl(target)) return json(res, 400, { error: 'Only public HTTP(S) destinations on standard ports can be audited.' });
     return json(res, 200, await fetchLiveAudit(target));
   } catch (error) {
     return json(res, 502, { error: error instanceof Error ? error.message : 'Audit failed.' });

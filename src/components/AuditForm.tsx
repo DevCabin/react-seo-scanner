@@ -7,6 +7,9 @@ interface AuditFormProps { onAuditComplete: (result: AuditResult) => void; }
 const display = (value: unknown): string => value === NOT_CHECKED || value === null || value === undefined ? NOT_CHECKED : String(value);
 const listDisplay = (value: unknown): string => Array.isArray(value) ? (value.length ? value.join(', ') : 'None found') : display(value);
 
+const headingDisplay = (count: number | typeof NOT_CHECKED, labels: string[] | typeof NOT_CHECKED): string =>
+  count === NOT_CHECKED ? NOT_CHECKED : count === 0 ? '0' : `${count} (${listDisplay(labels)})`;
+
 const AuditForm = ({ onAuditComplete }: AuditFormProps) => {
   const [url, setUrl] = useState('');
   const [isLoading, setIsLoading] = useState(false);
@@ -56,6 +59,9 @@ const AuditForm = ({ onAuditComplete }: AuditFormProps) => {
             <p><strong>Title:</strong> {display(lastResult.metadata.title)}</p>
             <p><strong>Final URL:</strong> {display(lastResult.status.finalUrl)}</p>
             <p><strong>Redirects:</strong> {display(lastResult.status.redirects)}</p>
+            {Array.isArray(lastResult.status.hops) && lastResult.status.hops.length > 0 && (
+              <ol aria-label="Redirect hops">{lastResult.status.hops.map((hop, index) => <li key={index}>{hop.status} {hop.url}</li>)}</ol>
+            )}
           </div>
           <div className="result-details">
             <h3>Metadata & robots</h3>
@@ -66,9 +72,9 @@ const AuditForm = ({ onAuditComplete }: AuditFormProps) => {
           </div>
           <div className="result-headings">
             <h3>Headings</h3>
-            <p><strong>H1:</strong> {display(lastResult.headings.h1)} ({listDisplay(lastResult.headings.h1Text)})</p>
-            <p><strong>H2:</strong> {display(lastResult.headings.h2)} ({listDisplay(lastResult.headings.h2Text)})</p>
-            <p><strong>H3:</strong> {display(lastResult.headings.h3)} ({listDisplay(lastResult.headings.h3Text)})</p>
+            <p><strong>H1:</strong> {headingDisplay(lastResult.headings.h1, lastResult.headings.h1Text)}</p>
+            <p><strong>H2:</strong> {headingDisplay(lastResult.headings.h2, lastResult.headings.h2Text)}</p>
+            <p><strong>H3:</strong> {headingDisplay(lastResult.headings.h3, lastResult.headings.h3Text)}</p>
           </div>
           <div className="result-images">
             <h3>Images</h3>

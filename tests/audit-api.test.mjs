@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import handlerModule from '../.test-dist/api/audit.js';
 import { decodeAuditResponse } from '../.test-dist/src/lib/auditApi.js';
-import { parseAuditHtml } from '../.test-dist/api/audit.js';
+import { fetchLiveAudit, parseAuditHtml } from '../.test-dist/api/audit.js';
 
 const handler = handlerModule.default ?? handlerModule;
 
@@ -65,5 +65,37 @@ test('successful JSON audits decode as one typed response', async () => {
 test('a target HTTP 404 remains a valid measured finding', () => {
   const audit = parseAuditHtml('https://devcabin.com/missing', 'https://devcabin.com/missing', 404, 404, [], new Headers({ 'content-type': 'text/html' }), '<title>Not Found</title><h1>Missing</h1>');
   assert.equal(audit.status.finalStatus, 404);
-  assert.equal(audit.metadata.title, 'Not Found');
+  assert.deepEqual(audit.headings.h1Text, ['Missing']);
+});
+
+test('live heading result counts parsed HTML, not examples inside scripts or templates', async () => {
+  const fixture = '<!doctype html><h1>First &amp; main</h1><H2>One <em>nested</em></H2><h2>Two</h2><!-- <h3>ignore</h3> --><script>const sample = "<h3>fake</h3>";</script><template><h3>inert</h3></template>';
+  const { audit, mock } = await fetchLiveAudit(new URL('https://www.w3.org/'), async () => ({
+    status: 200, headers: new Headers({ 'content-type': 'text/html' }), html: fixture,
+  }));
+  assert.equal(mock, false);
+  assert.deepEqual(audit.headings, { h1: 1, h2: 2, h3: 0, h1Text: ['First & main'], h2Text: ['One nested', 'Two'], h3Text: [] });
+  assert.equal(audit.metadata.title, 'Not checked');
+  assert.equal(audit.images.total, 'Not checked');
+});
+
+test('a non-HTML response has no measured heading counts', async () => {
+  const { audit } = await fetchLiveAudit(new URL('https://www.w3.org/'), async () => ({
+    status: 200, headers: new Headers({ 'content-type': 'application/pdf' }), html: null,
+  }));
+  assert.equal(audit.headings.h1, 'Not checked');
+});
+
+test('cross-host public redirect is counted before parsing the final page', async () => {
+  const seen = [];
+  const { audit } = await fetchLiveAudit(new URL('https://www.w3.org/start'), async (url) => {
+    seen.push(url.hostname);
+    return seen.length === 1
+      ? { status: 301, headers: new Headers({ location: 'https://www.iana.org/finish' }), html: null }
+      : { status: 200, headers: new Headers(), html: '<h3>Final page</h3>' };
+  });
+  assert.deepEqual(seen, ['www.w3.org', 'www.iana.org']);
+  assert.equal(audit.status.redirects, 1);
+  assert.equal(audit.status.originalStatus, 301);
+  assert.equal(audit.headings.h3, 1);
 });
