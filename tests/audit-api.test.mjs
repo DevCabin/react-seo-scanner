@@ -169,3 +169,9 @@ test('returns measured zeros for HTML without images and skips non-HTML files', 
   assert.deepEqual(audit('<p>No images</p>').images, { total: 0, withoutAlt: 0, withEmptyAlt: 0 });
   assert.deepEqual(audit(null).images, { total: 'Not checked', withoutAlt: 'Not checked', withEmptyAlt: 'Not checked' });
 });
+
+test('JSON null error and success responses do not crash the decoder', async () => {
+  for (const status of [200, 502]) {
+    await assert.rejects(decodeAuditResponse(new Response('null', { status, headers: { 'content-type': 'application/json' } })), /without a JSON object/);
+  }
+});

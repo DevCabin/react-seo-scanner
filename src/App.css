@@ -66,3 +66,14 @@ footer { max-width: 1120px; margin: 106px auto 0; padding: 0 24px 42px; }
   footer { margin-top: 72px; }
   .footer-heading { font-size: 27px; }
 }
+
+.findings-summary { margin: 0 0 22px; padding: 18px; border: 1px solid var(--line); }
+.audit-result .finding-list { padding: 0; list-style: none; display: grid; gap: 12px; }
+.finding { padding: 12px 14px; border-left: 3px solid var(--accent); background: #201e1d; overflow-wrap: anywhere; }
+.finding-high { border-color: #e58e82; }
+.finding-priority { display: block; color: var(--accent-light); font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: .6px; }
+.finding-high .finding-priority { color: #e58e82; }
+.finding strong { display: block; margin-top: 4px; }
+.finding p { margin: 4px 0 0; }
+.audit-result { overflow-wrap: anywhere; }
+@media (max-width: 480px) { .audit-result { padding: 16px; } .findings-summary { padding: 12px; } }

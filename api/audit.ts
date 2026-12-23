@@ -1,4 +1,4 @@
-import type { AuditApiResponse, AuditHop, AuditResult } from '../src/types/audit';
+import type { AuditApiResponse, AuditHop, AuditResult, ExtraChecks, SampleCheck } from '../src/types/audit';
 
 import { Resolver } from 'node:dns/promises';
 import { request as httpRequest } from 'node:http';
@@ -17,6 +17,15 @@ const REQUEST_TIMEOUT_MS = 10_000;
 const RATE_WINDOW_MS = 60_000;
 const RATE_LIMIT = 10;
 const requestLog = new Map<string, number[]>();
+// Only intentionally authored diagnostic messages may leave the API.
+class AuditFailure extends Error {}
+export function publicAuditError(error: unknown): string {
+  if (error instanceof AuditFailure) return error.message;
+  if (error instanceof Error && (error.name === 'AbortError' || error.name === 'TimeoutError')) {
+    return 'The target did not respond within the audit time limit.';
+  }
+  return 'The target could not be audited. Check that it is publicly reachable and try again.';
+}
 
 export const config = { api: { bodyParser: false } };
 
@@ -211,8 +220,11 @@ export function parseAuditHtml(url: string, finalUrl: string, originalStatus: nu
   };
 }
 
-async function getPage(url: URL, signal: AbortSignal) {
-  if (!isAllowedAuditUrl(url)) throw new Error('Only public HTTP(S) destinations on standard ports can be audited.');
+type PageOptions = { method?: 'GET' | 'HEAD'; readRobots?: boolean };
+type PageResponse = { status: number; headers: Headers; html: string | null; robotsHeaders?: string[]; robotsText?: string };
+
+async function getPage(url: URL, signal: AbortSignal, options: PageOptions = {}) {
+  if (!isAllowedAuditUrl(url)) throw new AuditFailure('Only public HTTP(S) destinations on standard ports can be audited.');
   signal.throwIfAborted();
   const host = url.hostname.replace(/^\[|\]$/g, '');
   let addresses: string[];
@@ -230,21 +242,21 @@ async function getPage(url: URL, signal: AbortSignal) {
     }
   }
   if (!addresses.length || addresses.some((address) => !isPublicAddress(address))) {
-    throw new Error('The target did not resolve exclusively to public addresses.');
+    throw new AuditFailure('The target did not resolve exclusively to public addresses.');
   }
   signal.throwIfAborted();
   const address = addresses[0];
   const family = ipaddr.parse(address).kind() === 'ipv6' ? 6 : 4;
   const request = url.protocol === 'https:' ? httpsRequest : httpRequest;
-  return new Promise<{ status: number; headers: Headers; html: string | null; robotsHeaders?: string[] }>((resolve, reject) => {
+  return new Promise<PageResponse>((resolve, reject) => {
     const outbound = request(url, {
-      signal, agent: false, family,
+      signal, agent: false, family, method: options.method ?? 'GET',
       lookup: (_hostname, _options, callback) => callback(null, address, family),
-      headers: { 'User-Agent': 'DevCabin SEO Auditor', Accept: 'text/html, application/xhtml+xml', 'Accept-Encoding': 'identity' },
+      headers: { 'User-Agent': 'DevCabin SEO Auditor', Accept: options.readRobots ? 'text/plain' : 'text/html, application/xhtml+xml', 'Accept-Encoding': 'identity' },
     }, (response) => {
       void (async () => {
         const status = response.statusCode;
-        if (status === undefined) throw new Error('The target returned no HTTP status.');
+        if (status === undefined) throw new AuditFailure('The target returned no HTTP status.');
         const headers = new Headers();
         for (const [name, value] of Object.entries(response.headers)) {
           if (Array.isArray(value)) value.forEach((part) => headers.append(name, part));
@@ -252,23 +264,25 @@ async function getPage(url: URL, signal: AbortSignal) {
         }
         const robotsHeaders = response.headersDistinct['x-robots-tag'] ?? [];
         const mime = headers.get('content-type')?.split(';')[0].trim().toLowerCase();
-        const isHtml = (mime === 'text/html' || mime === 'application/xhtml+xml') && ![301,302,303,307,308].includes(status);
-        if (!isHtml) {
+        const isHtml = !options.readRobots && options.method !== 'HEAD' && (mime === 'text/html' || mime === 'application/xhtml+xml') && ![301,302,303,307,308].includes(status);
+        const isRobots = options.readRobots === true && status === 200 && mime === 'text/plain';
+        if (!isHtml && !isRobots) {
           response.destroy();
           resolve({ status, headers, html: null, robotsHeaders });
           return;
         }
         const encoding = headers.get('content-encoding')?.toLowerCase();
-        if (encoding && encoding !== 'identity') { response.destroy(); throw new Error('The target returned unsupported content encoding.'); }
+        if (encoding && encoding !== 'identity') { response.destroy(); throw new AuditFailure('The target returned unsupported content encoding.'); }
         const chunks: Buffer[] = [];
         let size = 0;
         for await (const value of response) {
           const chunk = Buffer.isBuffer(value) ? value : Buffer.from(value);
           size += chunk.length;
-          if (size > MAX_RESPONSE_BYTES) { response.destroy(); throw new Error('Target response exceeded the size limit.'); }
+          if (size > (isRobots ? 64_000 : MAX_RESPONSE_BYTES)) { response.destroy(); throw new AuditFailure('Target response exceeded the size limit.'); }
           chunks.push(chunk);
         }
-        resolve({ status, headers, html: Buffer.concat(chunks).toString('utf8'), robotsHeaders });
+        const body = Buffer.concat(chunks).toString('utf8');
+        resolve({ status, headers, html: isHtml ? body : null, robotsHeaders, ...(isRobots ? { robotsText: body } : {}) });
       })().catch(reject);
     });
     outbound.once('error', reject);
@@ -276,23 +290,103 @@ async function getPage(url: URL, signal: AbortSignal) {
   });
 }
 
-export async function fetchLiveAudit(input: URL, loadPage: typeof getPage = getPage): Promise<AuditApiResponse> {
+// Extra checks are a bounded opt-in sample. They never follow redirects or fetch another origin.
+const MAX_SAMPLE_LINKS = 5;
+const MAX_EXTRA_REQUESTS = 2 + MAX_SAMPLE_LINKS;
+
+function sampleLinks(html: string | null, pageUrl: URL): URL[] {
+  if (!html) return [];
+  const elements = nodesIn(parse(html)).filter(isElement);
+  const baseNode = elements.find(node => node.tagName === 'base' && node.attrs.some(a => a.name === 'href'));
+  let assetBase = pageUrl;
+  try { if (baseNode) assetBase = new URL(baseNode.attrs.find(a => a.name === 'href')!.value, pageUrl); } catch { /* use page URL */ }
+  const seen = new Set<string>();
+  const original = new URL(pageUrl.href); original.hash = '';
+  const candidates: URL[] = [];
+  for (const node of elements) {
+    if (node.tagName !== 'a' || node.namespaceURI !== 'http://www.w3.org/1999/xhtml') continue;
+    const href = node.attrs.find(a => a.name === 'href')?.value.trim();
+    if (!href || href.startsWith('#') || node.attrs.some(a => a.name === 'download')) continue;
+    try {
+      const link = new URL(href, assetBase);
+      link.hash = '';
+      if (link.origin !== pageUrl.origin || !isAllowedAuditUrl(link) || link.search ||
+          /(?:^|\/)(?:logout|signout|checkout|cart|delete|remove|unsubscribe)(?:\/|$)/i.test(link.pathname) ||
+          link.href === original.href || seen.has(link.href)) continue;
+      seen.add(link.href); candidates.push(link);
+      if (candidates.length === MAX_SAMPLE_LINKS) break;
+    } catch { /* ignore invalid URL */ }
+  }
+  return candidates;
+}
+
+export async function runExtraChecks(pageUrl: URL, html: string | null, signal: AbortSignal, loadPage: typeof getPage = getPage): Promise<ExtraChecks> {
+  let remaining = MAX_EXTRA_REQUESTS;
+  const check = async (url: URL, options: PageOptions): Promise<{ result: SampleCheck; text?: string }> => {
+    if (remaining === 0 || signal.aborted) return { result: { url: url.href, status: NOT_CHECKED, note: 'Audit time or request budget exhausted.' } };
+    if (url.origin !== pageUrl.origin || !isAllowedAuditUrl(url)) return { result: { url: url.href, status: NOT_CHECKED, note: 'Destination outside this page’s public origin.' } };
+    remaining--;
+    try {
+      const response = await loadPage(url, signal, options);
+      if (options.method === 'HEAD' && [405,501].includes(response.status)) {
+        return { result: { url: url.href, status: NOT_CHECKED, note: 'Server does not support HEAD requests.' } };
+      }
+      const note = [301,302,303,307,308].includes(response.status) ? 'Redirect not followed in this sample.'
+        : options.readRobots && response.status === 200 && response.robotsText === undefined ? 'HTTP 200; plain-text robots.txt not confirmed.'
+        : undefined;
+      return { result: { url: url.href, status: response.status, ...(note ? { note } : {}) }, text: response.robotsText };
+    } catch {
+      return { result: { url: url.href, status: NOT_CHECKED, note: 'Request could not be completed.' } };
+    }
+  };
+  const robots = await check(new URL('/robots.txt', pageUrl), { readRobots: true });
+  let sitemapUrl = new URL('/sitemap.xml', pageUrl);
+  let sitemapSource: ExtraChecks['sitemap']['source'] = 'standard path';
+  const declared = robots.text?.split(/\r?\n/).flatMap(line => {
+    const match = line.match(/^\s*sitemap\s*:\s*(\S+)/i);
+    return match ? [match[1]] : [];
+  }) ?? [];
+  for (const value of declared) {
+    try {
+      const candidate = new URL(value, pageUrl);
+      candidate.hash = '';
+      if (candidate.origin === pageUrl.origin && isAllowedAuditUrl(candidate) && !candidate.search) {
+        sitemapUrl = candidate; sitemapSource = 'robots.txt'; break;
+      }
+    } catch { /* skip invalid or external declaration */ }
+  }
+  const sitemap = await check(sitemapUrl, { method: 'HEAD' });
+  const links: SampleCheck[] = [];
+  for (const link of sampleLinks(html, pageUrl)) {
+    links.push((await check(link, { method: 'HEAD' })).result);
+  }
+  return { robots: robots.result, sitemap: { ...sitemap.result, source: sitemapSource }, links,
+    note: 'HTTP availability only. Robots rules, XML validity and indexing are not evaluated. Up to five distinct same-origin links without query strings are sampled using HEAD; redirects are not followed.' };
+}
+
+export async function fetchLiveAudit(input: URL, loadPage: typeof getPage = getPage, includeExtras = false): Promise<AuditApiResponse> {
   const signal = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
   let current = input;
   const hops: AuditHop[] = [];
   let originalStatus: number | undefined;
   for (;;) {
-    if (!isAllowedAuditUrl(current)) throw new Error('Only public HTTP(S) destinations on standard ports can be audited.');
+    if (!isAllowedAuditUrl(current)) throw new AuditFailure('Only public HTTP(S) destinations on standard ports can be audited.');
     const page = await loadPage(current, signal);
     originalStatus ??= page.status;
     const location = page.headers.get('location');
     if (location && [301,302,303,307,308].includes(page.status)) {
-      if (hops.length >= MAX_REDIRECTS) throw new Error('The target exceeded the redirect limit.');
+      if (hops.length >= MAX_REDIRECTS) throw new AuditFailure('The target exceeded the redirect limit.');
       hops.push({ url: current.href, status: page.status });
       current = new URL(location, current);
       continue;
     }
-    return { mock: false, audit: parseAuditHtml(input.href, current.href, originalStatus, page.status, hops, page.headers, page.html, page.robotsHeaders) };
+    const audit = parseAuditHtml(input.href, current.href, originalStatus, page.status, hops, page.headers, page.html, page.robotsHeaders);
+    if (includeExtras && page.status >= 200 && page.status < 300 && page.html !== null) {
+      audit.extraChecks = await runExtraChecks(current, page.html, signal, loadPage);
+    } else if (includeExtras) {
+      audit.warnings.push('Extra checks skipped because the final response was not a successful HTML page.');
+    }
+    return { mock: false, audit };
   }
 }
 
@@ -320,8 +414,8 @@ export default async function handler(req: RequestLike, res: ResponseLike) {
   try {
     if (!LIVE_AUDITS_ENABLED) return json(res, 200, mockAudit(target.toString()));
     if (!isAllowedAuditUrl(target)) return json(res, 400, { error: 'Only public HTTP(S) destinations on standard ports can be audited.' });
-    return json(res, 200, await fetchLiveAudit(target));
+    return json(res, 200, await fetchLiveAudit(target, getPage, body.extraChecks === true));
   } catch (error) {
-    return json(res, 502, { error: error instanceof Error ? error.message : 'Audit failed.' });
+    return json(res, 502, { error: publicAuditError(error) });
   }
 }

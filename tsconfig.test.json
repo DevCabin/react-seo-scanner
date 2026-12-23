@@ -4,6 +4,7 @@
     "module": "ES2020",
     "moduleResolution": "Node",
     "esModuleInterop": true,
+    "jsx": "react-jsx",
     "lib": ["ES2020", "DOM", "DOM.Iterable"],
     "strict": true,
     "skipLibCheck": true,
@@ -11,5 +12,5 @@
     "rootDir": ".",
     "noEmit": false
   },
-  "include": ["api/**/*.ts", "src/types/**/*.ts", "src/lib/**/*.ts"]
+  "include": ["api/**/*.ts", "src/types/**/*.ts", "src/lib/**/*.ts", "src/components/AuditReport.tsx"]
 }

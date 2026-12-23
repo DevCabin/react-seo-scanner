@@ -69,3 +69,15 @@ That is intentional for mock mode or a field not measured in the returned HTML. 
 ### TypeScript or build errors appear after an edit
 
 Run `npm run typecheck` first. It reports the source of type errors without starting a server. Then run `npm test` and `npm run build` to catch handler and bundle issues.
+
+## Security regression tests
+
+Run `npm test` before changing URL validation, DNS, redirects, streaming, or the results UI. `tests/audit-security.test.mjs` replaces DNS and HTTP with fixtures. It checks that private destinations are rejected before connecting, every redirect gets rechecked, the socket uses the vetted address, and the response is cancelled at the size or time limit. It also renders the same `AuditReport` component the form uses to check that page-derived text remains text. These tests do not contact any sites or verify the deployed Vercel firewall.
+
+## Prioritized findings
+The report now derives a small list of findings from its already-measured result. See `src/lib/auditFindings.ts` (pure TypeScript, no network calls) and `src/components/AuditReport.tsx` (renders the list). A failed HTTP response takes precedence over page-content recommendations, and mock/unavailable readings do not become defects. Noindex is conditional on intent; alternate canonicals and multiple H1s are review items. This is not an SEO score, crawl, or index-coverage report.
+
+Expected audit restrictions return a deliberate public explanation. Unexpected network or runtime diagnostics return a generic error rather than revealing internal error messages.
+
+## Optional extra checks
+The form's checkbox adds `extraChecks: true` to the POST body. The API runs up to seven additional requests only after a successful HTML response: robots.txt (GET, plain text capped at 64 KB), one same-origin sitemap declared there or the standard /sitemap.xml (HEAD), and at most five distinct same-origin internal links (HEAD). Queries, downloads, obvious action URLs, fragment-only and duplicate links are skipped. Secondary requests do not follow redirects; they use the same ten-second deadline, DNS validation and pinned connections. Failed or exhausted checks are explicitly Not checked. HTTP status alone does not verify robots rules or sitemap validity. The scanner never crawls deeper links.

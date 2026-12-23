@@ -6,6 +6,18 @@ export interface AuditHop {
   status: number;
 }
 
+export interface SampleCheck {
+  url: string;
+  status: Measured<number>;
+  note?: string;
+}
+export interface ExtraChecks {
+  robots: SampleCheck;
+  sitemap: SampleCheck & { source: 'robots.txt' | 'standard path' };
+  links: SampleCheck[];
+  note: string;
+}
+
 export interface AuditResult {
   url: string;
   mock: boolean;
@@ -40,6 +52,7 @@ export interface AuditResult {
     withoutAlt: Measured<number>;
     withEmptyAlt: Measured<number>;
   };
+  extraChecks?: ExtraChecks;
   warnings: string[];
   unavailable: string[];
   timestamp: string;

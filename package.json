@@ -8,7 +8,7 @@
     "build": "vite build",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.test.json --noEmit",
-    "test": "rm -rf .test-dist && tsc -p tsconfig.test.json && node --test tests/audit-api.test.mjs"
+    "test": "rm -rf .test-dist && tsc -p tsconfig.test.json && node --test tests/*.test.mjs"
   },
   "dependencies": {
     "ipaddr.js": "^2.5.0",

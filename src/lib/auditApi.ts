@@ -12,6 +12,9 @@ export async function decodeAuditResponse(response: Response): Promise<AuditApiR
   } catch {
     throw new Error(`Audit API returned HTTP ${response.status} with malformed JSON.`);
   }
+  if (typeof payload !== 'object' || payload === null) {
+    throw new Error(`Audit API returned HTTP ${response.status} without a JSON object.`);
+  }
   if (!response.ok) {
     const message = 'error' in payload && payload.error ? payload.error : 'The audit API rejected the request.';
     throw new Error(`Audit API returned HTTP ${response.status}: ${message}`);
