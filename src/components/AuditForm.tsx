@@ -46,6 +46,7 @@ const AuditForm = ({ onAuditComplete }: AuditFormProps) => {
         <div className="checkbox-group">
           <label><input type="checkbox" checked={includeExtras} onChange={event => setIncludeExtras(event.target.checked)} disabled={isLoading} /> Include robots.txt, sitemap and a sample of internal links</label>
         </div>
+        <p className="audit-privacy-note">We record the submitted website’s domain and time for activity tracking via Formspree. We do not send the page path, query string, or your contact information to this log. No email address is required.</p>
         {error && <div className="error-message" role="alert">{error}</div>}
       </form>
 

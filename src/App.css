@@ -77,3 +77,5 @@ footer { max-width: 1120px; margin: 106px auto 0; padding: 0 24px 42px; }
 .finding p { margin: 4px 0 0; }
 .audit-result { overflow-wrap: anywhere; }
 @media (max-width: 480px) { .audit-result { padding: 16px; } .findings-summary { padding: 12px; } }
+
+.audit-privacy-note { grid-column: 1 / -1; order: 4; margin: 0; font-size: 12px; line-height: 1.5; color: #b6b1ae; }

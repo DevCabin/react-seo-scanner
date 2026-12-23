@@ -5,6 +5,7 @@ import { request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import { parse, type DefaultTreeAdapterMap } from 'parse5';
 import ipaddr from 'ipaddr.js';
+import { sendAuditActivity } from '../src/lib/auditActivity.js';
 
 type RequestLike = { method?: string; body?: unknown; headers?: Record<string, string | string[] | undefined> };
 type ResponseLike = { status: (code: number) => ResponseLike; json: (body: unknown) => void; setHeader?: (name: string, value: string) => void };
@@ -414,7 +415,11 @@ export default async function handler(req: RequestLike, res: ResponseLike) {
   try {
     if (!LIVE_AUDITS_ENABLED) return json(res, 200, mockAudit(target.toString()));
     if (!isAllowedAuditUrl(target)) return json(res, 400, { error: 'Only public HTTP(S) destinations on standard ports can be audited.' });
-    return json(res, 200, await fetchLiveAudit(target, getPage, body.extraChecks === true));
+    const submittedAt = new Date().toISOString();
+    const result = await fetchLiveAudit(target, getPage, body.extraChecks === true);
+    const notice = await sendAuditActivity(target, submittedAt);
+    if (notice === 'failed') console.warn('Audit activity notification could not be delivered.');
+    return json(res, 200, result);
   } catch (error) {
     return json(res, 502, { error: publicAuditError(error) });
   }
